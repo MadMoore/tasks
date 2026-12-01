@@ -116,7 +116,7 @@ jobs:
         run: |
           set -o pipefail
           mage test:e2e 'tests/e2e/task/overview.spec.ts tests/e2e/project/project-history.spec.ts tests/e2e/task/read-only-checkbox-overview.spec.ts tests/e2e/user/settings/bot-avatar.spec.ts tests/e2e/user/api-tokens.spec.ts tests/e2e/project/project-view-kanban.spec.ts' 2>&1 | tee /tmp/tasks-home-e2e.log
-          mage test:e2e 'tests/e2e/task/task.spec.ts --grep "[Aa]ttach|[Gg]allery"' 2>&1 | tee /tmp/tasks-attachments-e2e.log
+          mage test:e2e 'tests/e2e/task/task.spec.ts --grep [Aa]ttach|[Gg]allery' 2>&1 | tee /tmp/tasks-attachments-e2e.log
       - name: Home screenshots and test report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
