@@ -17,6 +17,7 @@
 package webtests
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func TestMCP_Catalog_FindActionFollowsScopes(t *testing.T) {
 }
 func TestMCP_Catalog_FindActionDescriptionListsAuthorizedAreas(t *testing.T) {
 	desc := newMCPClient(t, mcpFullToken).toolDescription("find_action")
-	assert.Equal(t, "Discover additional Vikunja actions for: labels, project_views, sharing, tasks. Returns only actions your token authorizes; pass action or resource for full input schemas. Invoke them with do_action.", desc)
+	assert.Equal(t, "Discover additional Vikunja actions for: labels, project_views, sharing, tasks. Returns only actions your token authorizes; pass action or resource for full input schemas. Call with no arguments to list all action names. Invoke them with do_action.", desc)
 }
 func TestMCP_Catalog_FindActionReturnsSchemas(t *testing.T) {
 	c := newMCPClient(t, mcpFullToken)
@@ -121,6 +122,12 @@ func TestMCP_Catalog_DoActionCannotEscalate(t *testing.T) {
 // Grants every scope the /routes endpoint offers, so the tool lists it sees are the complete ones.
 func newAllScopesMCPClient(t *testing.T) *mcpClient {
 	t.Helper()
+	return newMCPClientWithout(t, nil)
+}
+
+// newMCPClientWithout grants every scope except the excluded group:permission pairs.
+func newMCPClientWithout(t *testing.T, excluded []string) *mcpClient {
+	t.Helper()
 	e, err := setupTestEnv()
 	require.NoError(t, err)
 	license.SetForTests([]license.Feature{
@@ -131,7 +138,9 @@ func newAllScopesMCPClient(t *testing.T) *mcpClient {
 	permissions := models.APIPermissions{}
 	for group, perms := range models.GetAPITokenRoutes() {
 		for perm := range perms {
-			permissions[group] = append(permissions[group], perm)
+			if !slices.Contains(excluded, group+":"+perm) {
+				permissions[group] = append(permissions[group], perm)
+			}
 		}
 	}
 	s := db.NewSession()

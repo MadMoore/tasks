@@ -270,6 +270,11 @@ func TestHumaTask_ReadByIndex(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
 		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, models.ErrCodeProjectDoesNotExist))
 	})
+	t.Run("Identifier of an inaccessible project looks like an unknown one", func(t *testing.T) {
+		rec := get("TEST2", "1")
+		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, models.ErrCodeProjectDoesNotExist))
+	})
 	t.Run("Nonexistent index returns 404", func(t *testing.T) {
 		rec := get("1", "99999")
 		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
@@ -277,6 +282,14 @@ func TestHumaTask_ReadByIndex(t *testing.T) {
 	t.Run("No permission returns 403", func(t *testing.T) {
 		// Project 2 is inaccessible to user1; must be 403, not a 404 oracle.
 		rec := get("2", "1")
+		assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+	})
+	t.Run("Trashed task returns ErrTaskIsInTrash", func(t *testing.T) {
+		rec := get("1", "34")
+		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, models.ErrCodeTaskIsInTrash))
+
+		rec = humaRequest(t, h.e, http.MethodGet, "/api/v2/projects/1/tasks/by-index/34", "", humaTokenFor(t, &testuser13), "")
 		assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
 	})
 }
