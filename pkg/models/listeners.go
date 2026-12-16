@@ -48,15 +48,6 @@ func RegisterListeners() {
 	events.RegisterListener((&TaskCreatedEvent{}).Name(), &HandleTaskCreateMentions{})
 	events.RegisterListener((&TaskUpdatedEvent{}).Name(), &HandleTaskUpdatedMentions{})
 	events.RegisterListener((&UserDataExportRequestedEvent{}).Name(), &HandleUserDataExport{})
-	events.RegisterListener((&TaskCommentCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskCommentUpdatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskCommentDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAssigneeCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAssigneeDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAttachmentCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskAttachmentDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskRelationCreatedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
-	events.RegisterListener((&TaskRelationDeletedEvent{}).Name(), &HandleTaskUpdateLastUpdated{})
 	events.RegisterListener((&TasksBatchCreatedEvent{}).Name(), &UpdateTasksBatchInSavedFilterViews{})
 	events.RegisterListener((&TaskUpdatedEvent{}).Name(), &UpdateTaskInSavedFilterViews{})
 	// Same payload shape as TaskUpdatedEvent
@@ -993,78 +984,6 @@ func (s *HandleTaskUpdatedMentions) Handle(msg *message.Message) (err error) {
 	return sess.Commit()
 }
 
-// HandleTaskUpdateLastUpdated  represents a listener
-type HandleTaskUpdateLastUpdated struct {
-}
-
-// Name defines the name for the HandleTaskUpdateLastUpdated listener
-func (s *HandleTaskUpdateLastUpdated) Name() string {
-	return "handle.task.update.last.updated"
-}
-
-// Handle is executed when the event HandleTaskUpdateLastUpdated listens on is fired
-func (s *HandleTaskUpdateLastUpdated) Handle(msg *message.Message) (err error) {
-	// Using a map here allows us to plug this listener to all kinds of task events
-	event := map[string]interface{}{}
-	err = json.Unmarshal(msg.Payload, &event)
-	if err != nil {
-		return err
-	}
-
-	task, is := event["task"].(map[string]interface{})
-	if !is {
-		log.Errorf("Event payload does not contain task")
-		return
-	}
-
-	taskID, is := task["id"]
-	if !is {
-		log.Errorf("Event payload does not contain a valid task ID")
-		return
-	}
-
-	var taskIDInt int64
-	switch v := taskID.(type) {
-	case int64:
-		taskIDInt = v
-	case int:
-		taskIDInt = int64(v)
-	case int32:
-		taskIDInt = int64(v)
-	case float64:
-		taskIDInt = int64(v)
-	case float32:
-		taskIDInt = int64(v)
-	default:
-		log.Errorf("Event payload does not contain a valid task ID")
-		return
-	}
-
-	sess := db.NewSession()
-	defer sess.Close()
-
-	err = updateTaskLastUpdated(sess, &Task{ID: taskIDInt})
-	if err != nil {
-		return err
-	}
-
-	// Also bump the project so the CalDAV ctag advances on changes to
-	// task sub-entities (relations, comments, attachments, assignees).
-	fullTask, err := GetTaskByIDSimple(sess, taskIDInt)
-	if err != nil {
-		if IsErrTaskDoesNotExist(err) {
-			return sess.Commit()
-		}
-		return err
-	}
-	err = updateProjectLastUpdated(sess, &Project{ID: fullTask.ProjectID})
-	if err != nil {
-		return err
-	}
-
-	return sess.Commit()
-}
-
 // UpdateTaskInSavedFilterViews  represents a listener
 type UpdateTaskInSavedFilterViews struct {
 }
@@ -1686,6 +1605,21 @@ func webhookCreatorCanRead(s *xorm.Session, project *Project, creator *user.User
 	return canRead, err
 }
 
+func attachWebhookProject(s *xorm.Session, event map[string]interface{}, projectID, creatorID int64) error {
+	project := &Project{ID: projectID}
+	creator := &user.User{ID: creatorID}
+	canRead, permission, err := project.CanRead(s, creator)
+	if err != nil || !canRead {
+		return err
+	}
+	if err := project.ReadOne(s, creator); err != nil {
+		return err
+	}
+	project.MaxPermission = Ptr(Permission(permission))
+	event["project"] = project
+	return nil
+}
+
 // Handle is executed when the event WebhookListener listens on is fired
 func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 	var event map[string]interface{}
@@ -1771,18 +1705,9 @@ func (wl *WebhookListener) Handle(msg *message.Message) (err error) {
 		}
 
 		if _, has := perWebhookEvent["project"]; !has && webhook.ProjectID > 0 {
-			project, err := GetProjectSimpleByID(s, webhook.ProjectID)
-			if err != nil && !IsErrProjectDoesNotExist(err) {
+			err := attachWebhookProject(s, perWebhookEvent, projectID, webhook.CreatedByID)
+			if err != nil && !IsErrProjectDoesNotExist(err) && !IsErrProjectIsInTrash(err) {
 				log.Errorf("Could not load project for webhook %d: %s", webhook.ID, err)
-			}
-			if project != nil {
-				err = project.ReadOne(s, &user.User{ID: doerID})
-				if err != nil && !IsErrProjectDoesNotExist(err) {
-					log.Errorf("Could not load project for webhook %d: %s", webhook.ID, err)
-				}
-				if err == nil {
-					perWebhookEvent["project"] = project
-				}
 			}
 		}
 
@@ -1891,7 +1816,10 @@ func (s *MarkTaskUnreadOnComment) Handle(msg *message.Message) (err error) {
 		return err
 	}
 
-	sess := db.NewSession()
+	sess, err := db.NewWriteSession()
+	if err != nil {
+		return err
+	}
 	defer sess.Close()
 
 	project, err := GetProjectSimpleByID(sess, event.Task.ProjectID)

@@ -229,12 +229,9 @@ func RegisterRoutes(e *echo.Echo) *mcpmodule.Module {
 		wkg := e.Group("/.well-known")
 		// Reserve the failure budget before bcrypt runs.
 		wkg.Use(basicAuthRateLimit)
-		wkg.Use(middleware.BasicAuth(caldav.BasicAuth))
-		wkg.Any("/caldav", caldav.PrincipalHandler)
-		wkg.Any("/caldav/", caldav.PrincipalHandler)
 		c := e.Group("/dav")
 		c.Use(basicAuthRateLimit)
-		registerCalDavRoutes(c)
+		caldav.RegisterRoutes(c, wkg)
 	}
 
 	// Feeds routes (Atom feed for user notifications)
@@ -474,6 +471,7 @@ func gateV2AdminRoutes() echo.MiddlewareFunc {
 func registerAPIRoutesV2(e *echo.Echo, a *echo.Group, noAuthRateLimit, refreshRateLimit echo.MiddlewareFunc) *mcpmodule.Module {
 	a.Use(rejectFormBodies())
 	a.Use(noStoreCacheControl())
+	a.Use(apiv2.PatchFormatQueryAsHeader())
 	a.Use(SetupTokenMiddleware())
 	a.Use(pathScoped(v2SessionRenewalPaths.has, refreshRateLimit))
 	a.Use(pathScoped(v2CredentialPaths.has, noAuthRateLimit))
@@ -1074,23 +1072,6 @@ func registerMigrations(m *echo.Group) {
 	// CSV File Migrator (always enabled - generic import)
 	csvFileMigrator := &csvmigrator.MigratorWeb{}
 	csvFileMigrator.RegisterRoutes(m)
-}
-
-func registerCalDavRoutes(c *echo.Group) {
-
-	// Basic auth middleware
-	c.Use(middleware.BasicAuth(caldav.BasicAuth))
-
-	// THIS is the entry point for caldav clients, otherwise projects will show up double
-	c.Any("", caldav.EntryHandler)
-	c.Any("/", caldav.EntryHandler)
-	c.Any("/principals/*", caldav.PrincipalHandler)
-	c.Any("/principals/*/", caldav.PrincipalHandler)
-	c.Any("/projects", caldav.ProjectHandler)
-	c.Any("/projects/", caldav.ProjectHandler)
-	c.Any("/projects/:project", caldav.ProjectHandler)
-	c.Any("/projects/:project/", caldav.ProjectHandler)
-	c.Any("/projects/:project/:task", caldav.TaskHandler) // Mostly used for editing
 }
 
 // Never the raw URI: share hashes ride in the path and reset/confirm tokens in the query.

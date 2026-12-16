@@ -40,7 +40,7 @@
 			>
 				<BaseButton
 					v-if="!isModal"
-					class="back-button"
+					class="back-button d-print-none"
 					@click="goBack()"
 				>
 					<Icon icon="arrow-left" />
@@ -112,7 +112,7 @@
 					<!-- Attachments -->
 					<div
 						v-show="activeSections.attachments || hasAttachments"
-						class="content attachments"
+						class="content attachments d-print-none"
 					>
 						<Attachments
 							:ref="e => { setFieldRef('attachments', e); attachmentsRef = e as any }"
@@ -489,7 +489,7 @@
 								:ref="e => setFieldRef('color', e)"
 								v-model="taskColor"
 								:resettable="false"
-								@update:modelValue="saveTask()"
+								@change="saveTask()"
 							/>
 							<ColorBubble
 								v-else
@@ -1075,7 +1075,9 @@ async function saveTask(
 		currentTask.end_date = currentTask.due_date
 	}
 
-	seedTask(mergeTask(task.value, await updateTask.mutateAsync({...currentTask, id: currentTask.id!})))
+	// Heading and Description save these themselves; resending them would revert an in-flight edit.
+	const {title, description, ...body} = currentTask
+	seedTask(mergeTask(task.value, await updateTask.mutateAsync({...body, id: currentTask.id!})))
 	revealSectionsWithData()
 
 	let actions: MessageAction[] = []

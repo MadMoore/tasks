@@ -840,12 +840,16 @@
     "migrationInProgress": "A migration is currently in progress. Please wait until it is done.",
     "credentials": {
       "description": "Enter the address of your {name} instance and how Vikunja should log in. Vikunja imports all projects and boards you have access to; the credentials are only used for this import and are not stored.",
+      "descriptionTokenOnly": "Enter the address of your {name} instance and an API key. Vikunja imports all projects and boards you have access to; the API key is only used for this import and is not stored.",
       "url": "{name} URL",
       "authMethod": "Log in with",
       "apiKey": "API key",
       "apiKeyRequired": "Please enter an API key.",
       "authPassword": "Username and password",
       "start": "Start import"
+    },
+    "kaneo": {
+      "apiKeyHelp": "In Kaneo, open Settings → Account → Developer to create an API key. Kaneo allows 100 requests per minute, so importing a large workspace can take several hours."
     },
     "planka": {
       "apiKeyHelp": "An API key must be created for your account by a Planka administrator. Copying the token from the browser does not work.",
@@ -1169,6 +1173,24 @@
     }
   },
   "task": {
+    "bulkEdit": {
+      "label": "Edit selected tasks",
+      "selected": "{count} task selected | {count} tasks selected",
+      "selectAll": "Select all on this page",
+      "markDone": "Mark done",
+      "markUndone": "Mark not done",
+      "setPriority": "Set priority",
+      "replaceAssignees": "Replace assignees",
+      "labelsTitle": "Labels for {count} task | Labels for {count} tasks",
+      "searchLabels": "Search labels",
+      "labelCount": "{count} of {total}",
+      "labelAll": "All {total}",
+      "labelNone": "None",
+      "apply": "Apply",
+      "replaceAssigneesHint": "The selected tasks get exactly these assignees. Anyone currently assigned but not listed here is removed.",
+      "success": "{count} task updated. | {count} tasks updated.",
+      "rowSelected": "Selected"
+    },
     "new": "Create a task",
     "createSuccess": "The task was successfully created.",
     "bulkCreateUnexpectedResponse": "The server returned an unexpected number of created tasks.",
@@ -1554,6 +1576,14 @@
       "navigateUp": "Highlight previous task",
       "open": "Open highlighted task"
     },
+    "selection": {
+      "title": "Selecting Tasks",
+      "toggle": "Select or deselect a task",
+      "range": "Select all tasks up to this one",
+      "toggleFocused": "Select or deselect the focused task",
+      "toggleFocusedRow": "Select or deselect the focused table row",
+      "clear": "Clear the selection"
+    },
     "gantt": {
       "title": "Gantt Chart",
       "moveTaskLeft": "Move task to earlier date",
@@ -1721,6 +1751,7 @@
     "4035": "The uploaded file exceeds the maximum configured file size.",
     "4040": "This task is in the trash.",
     "4041": "This task hierarchy is too large to add more subtasks or parent tasks.",
+    "4043": "Too many tasks selected. A bulk update can contain at most 250 tasks.",
     "6001": "The team name cannot be empty.",
     "6002": "The team does not exist.",
     "6004": "The team already has access to that project.",
@@ -1761,6 +1792,7 @@
     "14018": "The import contains more items than the configured maximum.",
     "14019": "The migration state is invalid or expired. Please start the migration again.",
     "14020": "A project in the import has more views than allowed.",
+    "14021": "The import exceeded its resource budget.",
     "14041": "Column {column} is mapped more than once. Map each column to one attribute only.",
     "14042": "Row {row} of the CSV file has more than {max} labels.",
     "14201": "Planka rejected the provided credentials. Check the URL and the API key or username and password.",
@@ -1768,6 +1800,11 @@
     "14203": "A Planka URL and either an API key or username and password are required.",
     "14204": "Could not reach a Planka API at the given URL. Check the URL and that Vikunja can reach the instance.",
     "14205": "The Planka URL points to a private or local network address, which Vikunja blocks by default. An administrator can allow it by setting outgoingrequests.allownonroutableips to true.",
+    "14301": "Kaneo rejected the API key.",
+    "14302": "Enter a Kaneo instance URL and API key.",
+    "14303": "The URL did not return a Kaneo workspace list.",
+    "14304": "The Kaneo instance resolves to a private or local address blocked by Vikunja's outgoing request settings.",
+    "14305": "Vikunja could not reach the Kaneo instance.",
     "15002": "This account at the identity provider is already linked to another Vikunja account.",
     "15003": "You already linked an account of this provider. Unlink it first.",
     "15004": "This linked account does not exist."
