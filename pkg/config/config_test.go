@@ -176,6 +176,19 @@ func TestDeprecatedWebhookKeysMigration(t *testing.T) {
 	})
 }
 
+func TestDeprecatedMigrationKeysMigration(t *testing.T) {
+	t.Run("migrates migration.vikunjafile.maxuserstorage", func(t *testing.T) {
+		initConfigFromYAML(t, "migration:\n  vikunjafile:\n    maxuserstorage: 5GB\n")
+
+		assert.Equal(t, "5GB", MigrationMaxUserStorage.GetString())
+	})
+	t.Run("migration.maxuserstorage wins over migration.vikunjafile.maxuserstorage", func(t *testing.T) {
+		initConfigFromYAML(t, "migration:\n  maxuserstorage: 2GB\n  vikunjafile:\n    maxuserstorage: 5GB\n")
+
+		assert.Equal(t, "2GB", MigrationMaxUserStorage.GetString())
+	})
+}
+
 func TestTimezoneFallback(t *testing.T) {
 	t.Run("empty service.timezone falls back to UTC", func(t *testing.T) {
 		initConfigFromYAML(t, "service:\n  timezone: \"\"\n")
@@ -241,5 +254,40 @@ func TestPathsFollowRootpath(t *testing.T) {
 		initConfigFromYAML(t, "service:\n  rootpath: /pinned/root\nplugins:\n  dir: custom-plugins\n")
 
 		assert.Equal(t, "/pinned/root/custom-plugins", PluginsDir.GetString())
+	})
+}
+
+func TestGetLegalLinks(t *testing.T) {
+	t.Run("from the config file, sorted by key", func(t *testing.T) {
+		initConfigFromYAML(t, "legal:\n  imprinturl: https://example.com/old\n  terms:\n    text: Terms\n    url: https://example.com/terms\n  imprint:\n    text: Imprint\n    url: https://example.com/imprint\n  incomplete:\n    text: No url\n")
+
+		assert.Equal(t, []LegalLink{
+			{
+				Text: "Imprint",
+				URL:  "https://example.com/imprint",
+			},
+			{
+				Text: "Terms",
+				URL:  "https://example.com/terms",
+			},
+		}, GetLegalLinks())
+	})
+	t.Run("from the environment, with underscores in the link key", func(t *testing.T) {
+		t.Setenv("VIKUNJA_LEGAL_FOOBAR_TEXT", "foobar")
+		t.Setenv("VIKUNJA_LEGAL_FOOBAR_URL", "https://foo.bar")
+		t.Setenv("VIKUNJA_LEGAL_TERMS_OF_SERVICE_TEXT", "Terms of Service")
+		t.Setenv("VIKUNJA_LEGAL_TERMS_OF_SERVICE_URL", "https://example.com/tos")
+		initConfigFromYAML(t, "")
+
+		assert.Equal(t, []LegalLink{
+			{
+				Text: "foobar",
+				URL:  "https://foo.bar",
+			},
+			{
+				Text: "Terms of Service",
+				URL:  "https://example.com/tos",
+			},
+		}, GetLegalLinks())
 	})
 }

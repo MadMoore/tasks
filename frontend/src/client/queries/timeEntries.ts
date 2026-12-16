@@ -15,6 +15,7 @@ import type {
 	TimeEntryWritable,
 	User,
 } from '@/client/generated'
+import {normalizeTask, type TaskResponse} from './tasks'
 import {contextMutationOptions} from './contextMutation'
 import {
 	toPaginated,
@@ -26,17 +27,22 @@ import {
 	mapTaskEverywhere,
 } from './taskCache'
 
-export type TimeEntryResponse = Omit<TimeEntry, 'id' | 'user' | 'task_id' | 'project_id' | 'comment'> &
+export type TimeEntryResponse = Omit<TimeEntry, 'id' | 'user' | 'task' | 'task_id' | 'project_id' | 'comment'> &
 	Required<Pick<TimeEntry, 'id' | 'task_id' | 'project_id' | 'comment'>> &
-	{user: User & Required<Pick<User, 'id'>>}
+	{user: User & Required<Pick<User, 'id'>>, task?: TaskResponse}
 
 export type TimeEntryPage = Paginated<TimeEntryResponse>
+
+export function isPrivateEntry(entry: Pick<TimeEntryResponse, 'task_id' | 'project_id'>): boolean {
+	return entry.task_id === 0 && entry.project_id === 0
+}
 
 export function normalizeTimeEntry(entry: TimeEntry): TimeEntryResponse {
 	return {
 		...entry,
 		id: entry.id ?? 0,
 		user: {...entry.user, id: entry.user?.id ?? 0},
+		task: entry.task ? normalizeTask(entry.task) : undefined,
 		task_id: entry.task_id ?? 0,
 		project_id: entry.project_id ?? 0,
 		comment: entry.comment ?? '',

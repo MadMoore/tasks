@@ -18,6 +18,8 @@ package todoist
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -28,11 +30,11 @@ import (
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
-	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/migration"
 	"code.vikunja.io/api/pkg/user"
+	"code.vikunja.io/api/pkg/utils"
 )
 
 const paginationLimit = 200
@@ -340,7 +342,39 @@ func isDownloadableURL(rawURL string) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVikunjaHierachie []*models.ProjectWithTasksAndBuckets, err error) {
+// A var so tests can treat a local server as Todoist.
+var isTodoistFileURL = func(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && (host == "todoist.com" || strings.HasSuffix(host, ".todoist.com"))
+}
+
+// Todoist-hosted files need the user's token. Without it, Todoist redirects to its login page,
+// which answers 200 and would be stored as the attachment.
+func newAttachmentClient() *http.Client {
+	hc := utils.NewSSRFSafeHTTPClient()
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !isTodoistFileURL(req.URL) {
+			req.Header.Del("Authorization")
+		} else if strings.HasPrefix(req.URL.Path, "/auth/") {
+			return fmt.Errorf("%w: todoist redirected to its login page", migration.ErrRedirectRefused)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("%w: too many redirects", migration.ErrRedirectRefused)
+		}
+		return nil
+	}
+	return hc
+}
+
+func attachmentHeaders(fileURL, token string) http.Header {
+	u, err := url.Parse(fileURL)
+	if err != nil || !isTodoistFileURL(u) {
+		return nil
+	}
+	return http.Header{"Authorization": {"Bearer " + token}}
+}
+
+func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem, spool *migration.SpooledFiles, token string) (fullVikunjaHierachie []*models.ProjectWithTasksAndBuckets, err error) {
 
 	var pseudoParentID int64 = 1
 
@@ -503,6 +537,7 @@ func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVi
 
 	// Task Notes -> Task Descriptions
 	// FIXME: Should be comments
+	hc := newAttachmentClient()
 	for _, n := range sync.Notes {
 		if _, exists := tasks[n.ItemID]; !exists {
 			log.Debugf("[Todoist Migration] Could not find task %s for note %s", n.ItemID, n.ID)
@@ -527,27 +562,17 @@ func convertTodoistToVikunja(sync *sync, doneItems map[string]*doneItem) (fullVi
 				continue
 			}
 
-			// Download the attachment and put it in the file
-			buf, err := migration.DownloadFile(n.FileAttachment.FileURL)
+			attachment, err := spool.DownloadAttachment(hc, n.FileAttachment.FileURL, attachmentHeaders(n.FileAttachment.FileURL, token), n.FileAttachment.FileName, n.FileAttachment.FileType)
+			// Skipping would drop every attachment on a full or unwritable disk.
+			if migration.IsErrSpoolFailed(err) {
+				return nil, err
+			}
 			if err != nil {
 				// A single broken attachment must not fail the whole migration
 				log.Errorf("[Todoist Migration] Could not download attachment of note %s from %s, skipping it. Error was: %s", n.ID, n.FileAttachment.FileURL, err)
 				continue
 			}
-
-			tasks[n.ItemID].Attachments = append(tasks[n.ItemID].Attachments, &models.TaskAttachment{
-				File: &files.File{
-					Name:    n.FileAttachment.FileName,
-					Mime:    n.FileAttachment.FileType,
-					Size:    uint64(buf.Len()),
-					Created: n.Posted,
-					// We directly pass the file contents here to have a way to link the attachment to the file later.
-					// Because we don't have an ID for our task at this point of the migration, we cannot just throw all
-					// attachments in a slice and do the work of downloading and properly storing them later.
-					FileContent: buf.Bytes(),
-				},
-				Created: n.Posted,
-			})
+			tasks[n.ItemID].Attachments = append(tasks[n.ItemID].Attachments, attachment)
 		}
 	}
 
@@ -610,6 +635,30 @@ func getAccessTokenFromAuthToken(authToken string) (accessToken string, err erro
 	return token.AccessToken, err
 }
 
+func fetchTodoist(reader migration.JSONReader, token, operation, endpoint string, out any) error {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return reader.FetchReadOnly(req, "todoist "+operation, migration.DecodeResponse(out))
+}
+
+func fetchSync(reader migration.JSONReader, token string, out *sync) error {
+	// This sync request has no commands, so it only reads the snapshot.
+	form := url.Values{
+		"sync_token":     []string{"*"},
+		"resource_types": []string{"[\"all\"]"},
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, apiPrefix+"sync", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+token)
+	return reader.FetchReadOnly(req, "todoist sync", migration.DecodeResponse(out))
+}
+
 // Migrate gets all tasks from todoist for a user and puts them into vikunja
 // @Summary Migrate all lists, tasks etc. from todoist
 // @Description Migrates all projects, tasks, notes, reminders, subtasks and files from todoist to vikunja.
@@ -639,23 +688,9 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	log.Debugf("[Todoist Migration] Got user token for user %d", u.ID)
 	log.Debugf("[Todoist Migration] Getting todoist data for user %d", u.ID)
 
-	// Get everything with the sync api
-	form := url.Values{
-		"sync_token":     []string{"*"},
-		"resource_types": []string{"[\"all\"]"},
-	}
-	bearerHeader := map[string]string{
-		"Authorization": "Bearer " + token,
-	}
-
-	resp, err := migration.DoPostWithHeaders(apiPrefix+"sync", form, bearerHeader)
-	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-
+	reader := migration.JSONReader{Do: utils.NewSSRFSafeHTTPClient().Do}
 	syncResponse := &sync{}
-	err = migration.DecodeJSONLimited(resp.Body, syncResponse, migration.MaxResponseBytes)
+	err = fetchSync(reader, token, syncResponse)
 	if err != nil {
 		return
 	}
@@ -678,14 +713,8 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 			completedURL += "&cursor=" + url.QueryEscape(cursor)
 		}
 
-		resp, err = migration.DoGetWithHeaders(completedURL, bearerHeader)
-		if err != nil {
-			return
-		}
-
 		completedSyncResponse := &paginatedCompletedTasks{}
-		err = migration.DecodeJSONLimited(resp.Body, completedSyncResponse, migration.MaxResponseBytes)
-		resp.Body.Close()
+		err = fetchTodoist(reader, token, "completed tasks", completedURL, completedSyncResponse)
 		if err != nil {
 			return
 		}
@@ -713,26 +742,13 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 				return
 			}
 
-			// need to get done item data using v1 API
-			resp, err = migration.DoGetWithHeaders(apiPrefix+"tasks/"+i.TaskID, bearerHeader)
-			if err != nil {
-				return
-			}
-
-			if resp.StatusCode == http.StatusNotFound {
-				// Done items of deleted projects may show up here but since the project is already deleted
-				// we can't show them individually and the api returns a 404.
-				buf := bytes.Buffer{}
-				_, _ = buf.ReadFrom(resp.Body)
-				resp.Body.Close()
-				log.Debugf("[Todoist Migration] Could not retrieve task details for task %s: %s", i.TaskID, buf.String())
+			doneI := &item{}
+			err = fetchTodoist(reader, token, "task details", apiPrefix+"tasks/"+i.TaskID, doneI)
+			var upstream *migration.ErrUpstreamRequestFailed
+			if errors.As(err, &upstream) && upstream.StatusCode == http.StatusNotFound {
+				// Completions can outlive their deleted projects.
 				continue
 			}
-
-			// The v1 API returns the task directly, not wrapped
-			doneI := &item{}
-			err = migration.DecodeJSONLimited(resp.Body, doneI, migration.MaxResponseBytes)
-			resp.Body.Close()
 			if err != nil {
 				return
 			}
@@ -763,14 +779,8 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 			archivedURL += "?cursor=" + url.QueryEscape(cursor)
 		}
 
-		resp, err = migration.DoGetWithHeaders(archivedURL, bearerHeader)
-		if err != nil {
-			return
-		}
-
 		archivedResponse := &paginatedProjects{}
-		err = migration.DecodeJSONLimited(resp.Body, archivedResponse, migration.MaxResponseBytes)
-		resp.Body.Close()
+		err = fetchTodoist(reader, token, "archived projects", archivedURL, archivedResponse)
 		if err != nil {
 			return
 		}
@@ -797,14 +807,8 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 
 	// Project data is not included in the regular sync for archived projects, so we need to get all of those by hand
 	for _, p := range archivedProjects {
-		resp, err = migration.DoGetWithHeaders(apiPrefix+"projects/"+p.ID+"/full", bearerHeader)
-		if err != nil {
-			return
-		}
-
 		archivedProjectData := &sync{}
-		err = migration.DecodeJSONLimited(resp.Body, archivedProjectData, migration.MaxResponseBytes)
-		resp.Body.Close()
+		err = fetchTodoist(reader, token, "project details", apiPrefix+"projects/"+p.ID+"/full", archivedProjectData)
 		if err != nil {
 			return
 		}
@@ -825,7 +829,17 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	log.Debugf("[Todoist Migration] Got all todoist user data for user %d", u.ID)
 	log.Debugf("[Todoist Migration] Start converting data for user %d", u.ID)
 
-	fullVikunjaHierachie, err := convertTodoistToVikunja(syncResponse, doneItems)
+	spool, err := migration.NewSpooledFiles()
+	if err != nil {
+		return
+	}
+	defer func() {
+		if cerr := spool.Close(); cerr != nil {
+			log.Errorf("[Todoist Migration] Could not remove downloaded attachments: %s", cerr)
+		}
+	}()
+
+	fullVikunjaHierachie, err := convertTodoistToVikunja(syncResponse, doneItems, spool, token)
 	if err != nil {
 		return
 	}
@@ -833,7 +847,7 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 	log.Debugf("[Todoist Migration] Done converting data for user %d", u.ID)
 	log.Debugf("[Todoist Migration] Start inserting data for user %d", u.ID)
 
-	err = migration.InsertFromStructure(fullVikunjaHierachie, u)
+	err = migration.InsertFromStructureWithFileProvider(fullVikunjaHierachie, u, spool)
 	if err != nil {
 		return
 	}

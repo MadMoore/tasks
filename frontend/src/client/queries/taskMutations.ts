@@ -4,6 +4,7 @@ import {
 	patchTasksRead,
 	tasksDelete,
 	tasksBulkCreate,
+	tasksBulkUpdate,
 	tasksDuplicate,
 	tasksMarkRead,
 	taskAssigneesCreate,
@@ -16,6 +17,7 @@ import {
 	taskBucketUpdate,
 	type Task,
 	type TaskWritable,
+	type BulkTaskLabelChanges,
 	type User,
 	type Label,
 	type TaskRelationWritable,
@@ -29,6 +31,7 @@ import {contextMutationOptions} from './contextMutation'
 import {normalizeTask, taskKeys, type PaginatedTaskResponse, type TaskResponse} from './tasks'
 import {bucketKeys, kanbanKeys, normalizeBucket, type BoardData} from './kanban'
 import {
+	insertTaskIntoBoards,
 	invalidateTaskMembership,
 	mapTaskEverywhere,
 	removeTaskEverywhere,
@@ -36,9 +39,12 @@ import {
 	taskQueryKeys,
 } from './taskCache'
 import {getCachedProject, projectKeys} from './projects'
+import {labelKeys} from './labels'
+import {invalidateAfterTrashChange} from './trash'
 import {colorFromHex} from '@/helpers/color/colorFromHex'
 import {getDefaultBucketId, moveTaskToBucket} from '@/helpers/task'
 import {translatedError} from '@/message'
+import {i18n} from '@/i18n'
 
 const API_ZERO_DATE = '0001-01-01T00:00:00Z'
 
@@ -144,30 +150,6 @@ function cachedViewBuckets(client: QueryClient, project: number, view: number) {
 	return board?.buckets ?? client.getQueryData<Bucket[]>(bucketKeys.list(project, view))
 }
 
-function insertTaskIntoBoards(client: QueryClient, created: Task) {
-	const task = normalizeTask(created)
-	for (const [key, board] of client.getQueriesData<BoardData>({queryKey: kanbanKeys.all})) {
-		const project = kanbanKeys.projectOf(key)
-		const viewId = kanbanKeys.viewOf(key)
-		if (!board || project === undefined || project !== task.project_id || viewId === undefined) continue
-		const view = getCachedProject(project, client)?.views?.find(item => item.id === viewId)
-		// The response only echoes the requested bucket, which belongs to the one view it was requested for.
-		const target = board.buckets.some(bucket => bucket.id === task.bucket_id)
-			? task.bucket_id
-			: view && view.bucket_configuration_mode !== 'filter'
-				? getDefaultBucketId(view, board.buckets)
-				: undefined
-		if (target === undefined) continue
-		const position = task.positions?.find(item => item.project_view_id === viewId)?.position ?? task.position
-		client.setQueryData(key, {
-			...board,
-			buckets: board.buckets.map(bucket => bucket.id === target
-				? {...bucket, count: bucket.count + 1, tasks: [{...task, bucket_id: target, position}, ...bucket.tasks]}
-				: bucket),
-		})
-	}
-}
-
 export function createTaskMutationOptions() {
 	return contextMutationOptions({
 		mutationFn: async (task: Task & Required<Pick<Task, 'project_id'>>) => (await tasksCreate({
@@ -201,7 +183,7 @@ export function deleteTaskMutationOptions() {
 	return contextMutationOptions({
 		mutationFn: async (id: number) => { await tasksDelete({path: {task: id}}) },
 		onSuccess: (_data, id, client) => removeTaskEverywhere(client, id),
-		onSettled: (_id, client) => invalidateTaskMembership(client, undefined, 'active'),
+		onSettled: (_id, client) => invalidateAfterTrashChange(client),
 	})
 }
 
@@ -242,6 +224,42 @@ export function bulkCreateTasksMutationOptions() {
 			if (task) insertTaskIntoBoards(client, task)
 		}),
 		onSettled: (_input, client) => invalidateTaskMembership(client, undefined, 'active'),
+	})
+}
+
+export type BulkUpdateTasksInput = {
+	taskIds: number[]
+	values: TaskWritable & {assignees?: User[]}
+	labelChanges?: BulkTaskLabelChanges
+}
+
+export function bulkUpdateTasksMutationOptions() {
+	return contextMutationOptions({
+		mutationFn: async ({taskIds, values, labelChanges}: BulkUpdateTasksInput): Promise<Task[]> => {
+			const {assignees} = values
+			const body = {
+				task_ids: taskIds,
+				fields: Object.keys(values),
+				label_changes: labelChanges,
+				values: {...taskWriteBody(values), ...(assignees && {assignees})},
+			}
+			return (await tasksBulkUpdate({body})).data.tasks ?? []
+		},
+		onSuccess: (tasks, _input, client) => tasks.forEach(task => {
+			replaceTaskEverywhere(client, task)
+			reconcileDoneBuckets(client, normalizeTask(task))
+		}),
+		onSettled: async ({taskIds, values, labelChanges}, client) => {
+			await invalidateTaskMembership(client, undefined, 'active')
+			await Promise.all(taskIds.map(id => client.invalidateQueries({queryKey: [...taskKeys.details, id]})))
+			if (labelChanges?.remove?.length) await client.invalidateQueries({queryKey: labelKeys.all})
+			if ('is_favorite' in values) await client.invalidateQueries({queryKey: projectKeys.list()})
+		},
+		successMessage: (_tasks, {taskIds}) => i18n.global.t(
+			'task.bulkEdit.success',
+			{count: taskIds.length},
+			taskIds.length,
+		),
 	})
 }
 
@@ -461,6 +479,10 @@ export function useDeleteTaskMutation() {
 
 export function useBulkCreateTasksMutation() {
 	return useMutation(bulkCreateTasksMutationOptions())
+}
+
+export function useBulkUpdateTasksMutation() {
+	return useMutation(bulkUpdateTasksMutationOptions())
 }
 
 export function useDuplicateTaskMutation() {

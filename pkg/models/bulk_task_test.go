@@ -18,6 +18,8 @@ package models
 
 import (
 	"context"
+	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -32,6 +34,39 @@ import (
 
 func TestBulkTask_Update(t *testing.T) {
 	u := &user.User{ID: 1}
+
+	t.Run("label edits notify only changed tasks", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		events.ClearDispatchedEvents()
+		bt := &BulkTaskUpdate{
+			BulkTask:     BulkTask{TaskIDs: []int64{1, 3}},
+			LabelChanges: &BulkTaskLabelChanges{Add: []int64{4}},
+		}
+		can, err := bt.CanUpdate(s, u)
+		require.NoError(t, err)
+		require.True(t, can)
+		before, err := GetTaskByIDSimple(s, 1)
+		require.NoError(t, err)
+		require.NoError(t, bt.Update(s, u))
+		require.NoError(t, s.Commit())
+		events.DispatchPending(context.Background(), s)
+		assert.Equal(t, 1, events.CountDispatchedEvents("task.updated"))
+		assert.Equal(t, before.Updated, bt.Tasks[0].Updated)
+	})
+	t.Run("label edits require write on every task", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		bt := &BulkTaskUpdate{
+			BulkTask:     BulkTask{TaskIDs: []int64{1, 32}},
+			LabelChanges: &BulkTaskLabelChanges{Remove: []int64{4}},
+		}
+		can, err := bt.CanUpdate(s, u)
+		require.NoError(t, err)
+		require.False(t, can)
+	})
 
 	t.Run("successful update across projects", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
@@ -72,6 +107,33 @@ func TestBulkTask_Update(t *testing.T) {
 		allowed, err := bt.CanUpdate(s, u)
 		require.NoError(t, err)
 		assert.False(t, allowed)
+	})
+
+	t.Run("task moved to a forbidden project after the permission check", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		bt := &BulkTask{
+			TaskIDs: []int64{1, 3},
+			Fields:  []string{"title"},
+			Values:  &Task{Title: "bulkupdated"},
+		}
+
+		allowed, err := bt.CanUpdate(s, u)
+		require.NoError(t, err)
+		require.True(t, allowed)
+
+		// Project 2 belongs to user 3 and is not shared with user 1.
+		_, err = s.ID(1).Cols("project_id", "index").Update(&Task{ProjectID: 2, Index: 9999})
+		require.NoError(t, err)
+
+		err = bt.Update(s, u)
+		require.ErrorIs(t, err, ErrGenericForbidden{})
+		require.NoError(t, s.Commit())
+
+		db.AssertExists(t, "tasks", map[string]interface{}{"id": 1, "title": "task #1", "project_id": 2}, false)
+		db.AssertExists(t, "tasks", map[string]interface{}{"id": 3, "title": "task #3 high prio", "project_id": 1}, false)
 	})
 
 	t.Run("duplicate ids update the task once", func(t *testing.T) {
@@ -326,5 +388,70 @@ func TestBulkTask_Update(t *testing.T) {
 		require.Error(t, err)
 		var expectedErr ErrInvalidTaskColumn
 		assert.ErrorAs(t, err, &expectedErr)
+	})
+}
+
+func TestBulkTask_TaskLimitTag(t *testing.T) {
+	field, has := reflect.TypeOf(BulkTask{}).FieldByName("TaskIDs")
+	require.True(t, has)
+
+	maxItems, err := strconv.Atoi(field.Tag.Get("maxItems"))
+	require.NoError(t, err)
+	assert.Equal(t, MaxTasksPerBulkUpdate, maxItems)
+}
+
+func TestBulkTask_TaskLimit(t *testing.T) {
+	u := &user.User{ID: 1}
+	ids := func(n int) []int64 {
+		out := make([]int64, n)
+		for i := range out {
+			out[i] = 1
+		}
+		return out
+	}
+
+	t.Run("field update at the limit", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		bt := &BulkTask{TaskIDs: ids(MaxTasksPerBulkUpdate), Fields: []string{"title"}}
+		can, err := bt.CanUpdate(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+	t.Run("field update over the limit", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		bt := &BulkTask{TaskIDs: ids(MaxTasksPerBulkUpdate + 1), Fields: []string{"title"}}
+		can, err := bt.CanUpdate(s, u)
+		require.Error(t, err)
+		assert.True(t, IsErrBulkTaskUpdateTooManyTasks(err))
+		assert.False(t, can)
+	})
+	t.Run("label change at the limit", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		bt := &BulkTaskUpdate{
+			BulkTask:     BulkTask{TaskIDs: ids(MaxTasksPerBulkUpdate)},
+			LabelChanges: &BulkTaskLabelChanges{Add: []int64{4}},
+		}
+		can, err := bt.CanUpdate(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+	t.Run("label change over the limit", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		bt := &BulkTaskUpdate{
+			BulkTask:     BulkTask{TaskIDs: ids(MaxTasksPerBulkUpdate + 1)},
+			LabelChanges: &BulkTaskLabelChanges{Add: []int64{4}},
+		}
+		can, err := bt.CanUpdate(s, u)
+		require.Error(t, err)
+		assert.True(t, IsErrBulkTaskUpdateTooManyTasks(err))
+		assert.False(t, can)
 	})
 }

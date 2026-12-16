@@ -13,8 +13,7 @@
 				<FilterPopup
 					v-if="!isSavedFilterProject(project)"
 					v-model="params"
-					:view-id="viewId"
-					:project-id="projectId"
+					:view
 					@update:modelValue="loadTasks()"
 				/>
 			</div>
@@ -50,7 +49,7 @@
 					<draggable
 						v-if="tasks && tasks.length > 0"
 						v-model="tasks"
-						:group="{name: 'tasks', put: false}"
+						:group="taskDragGroup"
 						:disabled="!canDragTasks || !isPositionSorting"
 						item-key="id"
 						tag="ul"
@@ -75,7 +74,8 @@
 								:show-list-color="false"
 								:can-mark-as-done="canWrite || isPseudoProject"
 								:the-task="t"
-								:all-tasks="allTasks"
+								:subtasks="taskTree[index].subtasks"
+								:selection="selection"
 								@taskUpdated="updateTasks"
 							>
 								<span
@@ -93,6 +93,12 @@
 						:current-page="currentPage"
 					/>
 				</Card>
+
+				<BulkEditBar
+					v-if="selection.hasSelection.value"
+					:selection="selection"
+					:project-id="projectId"
+				/>
 			</div>
 		</template>
 	</ProjectWrapper>
@@ -112,15 +118,19 @@ import FilterPopup from '@/components/project/partials/FilterPopup.vue'
 import Nothing from '@/components/misc/Nothing.vue'
 import Pagination from '@/components/misc/Pagination.vue'
 import SortPopup from '@/components/project/partials/SortPopup.vue'
+import BulkEditBar from '@/components/tasks/partials/BulkEditBar.vue'
 
 import {useTaskList} from '@/composables/useTaskList'
 import {useTaskDragToProject} from '@/composables/useTaskDragToProject'
 import {useCurrentProject} from '@/composables/useCurrentProject'
 import {shouldShowTaskInListView} from '@/composables/useTaskListFiltering'
+import {useTaskSelection} from '@/composables/useTaskSelection'
 import {PERMISSIONS as Permissions} from '@/constants/permissions'
 import {eventToShortcutString} from '@/helpers/shortcut'
 import {calculateItemPosition} from '@/helpers/calculateItemPosition'
+import {buildListViewTaskTree, listViewTasks} from '@/helpers/listViewTaskTree'
 import type {TaskResponse} from '@/client/queries/tasks'
+import type {ProjectView} from '@/client/generated'
 import {isSavedFilterProject} from '@/client/queries/projects'
 
 import {useBaseStore} from '@/stores/base'
@@ -132,13 +142,22 @@ const props = defineProps<{
 	isLoadingProject: boolean,
 	projectId: number,
 	viewId: number,
+	view: ProjectView,
 }>()
 
 const draggable = draggableFor<TaskResponse>()
 
+// Must keep its identity: a new group object mid-drag makes Sortable reject the reorder.
+const taskDragGroup = {name: 'tasks', put: false}
+
 const projectId = toRef(props, 'projectId')
 
 defineOptions({name: 'List'})
+
+const baseStore = useBaseStore()
+const {setDraggedTask} = useTaskDragState()
+const {handleTaskDropToProject} = useTaskDragToProject()
+const {currentProject: project} = useCurrentProject()
 
 const ctaVisible = ref(false)
 
@@ -152,6 +171,7 @@ const {
 	loadTasks,
 	params,
 	sortByParam,
+	includeSubprojects,
 } = useTaskList(
 	() => projectId.value,
 	() => props.viewId,
@@ -159,6 +179,7 @@ const {
 	() => projectId.value === -1
 		? ['comment_count', 'is_unread']
 		: ['subtasks', 'comment_count', 'is_unread'],
+	() => props.view,
 )
 const showLoading = useDelayedLoading(loading)
 
@@ -170,19 +191,18 @@ const tasks = computed({
 	set: value => { dragTasks.value = value },
 })
 watch([projectId, () => props.viewId], () => { dragTasks.value = null })
+const taskTree = computed(() => buildListViewTaskTree(tasks.value, allTasks.value))
 
 const isPositionSorting = computed(() => 'position' in sortByParam.value)
-
-const baseStore = useBaseStore()
-const {setDraggedTask} = useTaskDragState()
-const {handleTaskDropToProject} = useTaskDragToProject()
-const {currentProject: project} = useCurrentProject()
 
 const canWrite = computed(() => {
 	return typeof project.value?.max_permission === 'number' &&
 		project.value.max_permission > Permissions.READ &&
 		project.value.id > 0
 })
+
+const canBulkEdit = computed(() => canWrite.value && !project.value?.is_archived)
+const selection = useTaskSelection(computed(() => canBulkEdit.value ? listViewTasks(taskTree.value) : []))
 
 const isPseudoProject = computed(() => isSavedFilterProject(project.value) || project.value?.id === -1)
 
@@ -230,10 +250,18 @@ async function saveTaskPosition(e: { originalEvent?: MouseEvent, to: HTMLElement
 
 		// Check if dropped on a sidebar project
 		const {moved} = await handleTaskDropToProject(e, (task) => {
+			// The target project may still be in this list, so let the reload decide.
+			if (includeSubprojects.value) {
+				return
+			}
+
 			tasks.value = tasks.value.filter(t => t.id !== task.id)
 		})
 
 		if (moved) {
+			if (includeSubprojects.value) {
+				await loadTasks()
+			}
 			return
 		}
 
@@ -317,6 +345,15 @@ function handleListNavigation(e: KeyboardEvent) {
 		}
 
 		focusTask(Math.max(focusedIndex.value - 1, 0))
+		return
+	}
+
+	const row = shortcut === 'KeyX' && e.target instanceof HTMLElement
+		? e.target.closest<HTMLElement>('[data-task-id]')
+		: null
+	if (row) {
+		e.preventDefault()
+		selection.toggle(Number(row.dataset.taskId))
 		return
 	}
 

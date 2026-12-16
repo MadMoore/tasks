@@ -1,7 +1,6 @@
 <template>
 	<div
 		:data-task-id="task.id"
-		:data-project-id="task.project_id"
 	>
 		<div
 			ref="taskRoot"
@@ -9,9 +8,15 @@
 			class="task loader-container single-task"
 			tabindex="-1"
 			:data-is-overdue="isOverdue || undefined"
+			:data-selected="isSelected ? 'true' : undefined"
+			v-bind="selectionListeners"
 			@click="openTaskDetail"
 			@keyup.enter="openTaskDetail"
 		>
+			<span
+				v-if="isSelected"
+				class="is-sr-only"
+			>{{ $t('task.bulkEdit.rowSelected') }}</span>
 			<span
 				v-tooltip="!canMarkAsDone ? $t('task.readOnlyCheckbox') : ''"
 				class="is-inline-flex is-align-items-center"
@@ -97,13 +102,17 @@
 							v-tooltip="formatDateLong(task.due_date)"
 							class="dueDate"
 							@click.prevent.stop="toggle()"
-						>	
+						>
+							<OverdueIndicator
+								v-if="isOverdue"
+								class="mie-1"
+							/>
 							<time
 								:datetime="formatISO(task.due_date)"
 								class="is-italic"
 								:aria-expanded="isOpen ? 'true' : 'false'"
 							>
-								– {{ $t('task.detail.due', {at: dueDateFormatted}) }}
+								{{ $t('task.detail.due', {at: dueDateFormatted}) }}
 							</time>
 						</BaseButton>
 					</template>
@@ -158,7 +167,7 @@
 			/>
 
 			<RouterLink
-				v-if="showProjectSeparately"
+				v-if="showProjectSeparately && project"
 				v-tooltip="$t('task.detail.belongsToProject', {project: project.title})"
 				:to="{ name: 'project.index', params: { projectId: task.project_id } }"
 				class="task-project"
@@ -186,20 +195,16 @@
 			</BaseButton>
 			<slot />
 		</div>
-		<template v-if="typeof task.related_tasks?.subtask !== 'undefined'">
-			<template v-for="subtask in task.related_tasks.subtask">
-				<template v-if="getTaskById(subtask.id)">
-					<single-task-in-project
-						:key="subtask.id"
-						:the-task="getTaskById(subtask.id)!"
-						:disabled="disabled"
-						:can-mark-as-done="canMarkAsDone"
-						:all-tasks="allTasks"
-						class="subtask-nested"
-					/>
-				</template>
-			</template>
-		</template>
+		<single-task-in-project
+			v-for="subtask in subtasks"
+			:key="subtask.task.id"
+			:the-task="subtask.task"
+			:subtasks="subtask.subtasks"
+			:disabled="disabled"
+			:can-mark-as-done="canMarkAsDone"
+			:selection="selection"
+			class="subtask-nested"
+		/>
 	</div>
 </template>
 
@@ -214,6 +219,7 @@ import PriorityLabel from '@/components/tasks/partials/PriorityLabel.vue'
 import Labels from '@/components/tasks/partials/Labels.vue'
 import TaskGlanceTooltip from '@/components/tasks/partials/TaskGlanceTooltip.vue'
 import DeferTask from '@/components/tasks/partials/DeferTask.vue'
+import OverdueIndicator from '@/components/tasks/partials/OverdueIndicator.vue'
 import ChecklistSummary from '@/components/tasks/partials/ChecklistSummary.vue'
 import CommentCount from '@/components/tasks/partials/CommentCount.vue'
 
@@ -237,6 +243,8 @@ import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import {useGlobalNow} from '@/composables/useGlobalNow'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
+import type {ListViewTaskNode} from '@/helpers/listViewTaskTree'
+import type {TaskSelection} from '@/composables/useTaskSelection'
 
 const props = withDefaults(defineProps<{
 	theTask: ITask,
@@ -244,26 +252,20 @@ const props = withDefaults(defineProps<{
 	showProject?: boolean,
 	disabled?: boolean,
 	canMarkAsDone?: boolean,
-	allTasks?: ITask[],
+	subtasks?: ListViewTaskNode[],
+	selection?: Pick<TaskSelection, 'isSelected' | 'rowListeners'>,
 }>(), {
 	isArchived: false,
 	showProject: false,
 	disabled: false,
 	canMarkAsDone: true,
-	allTasks: () => [],
+	subtasks: () => [],
+	selection: undefined,
 })
 
 const emit = defineEmits<{
 	'taskUpdated': [task: ITask],
 }>()
-
-function getTaskById(taskId: number | undefined): ITask | undefined {
-	if (typeof props.allTasks === 'undefined' || props.allTasks.length === 0) {
-		return undefined
-	}
-
-	return props.allTasks.find(t => t.id === taskId)
-}
 
 const {t} = useI18n({useScope: 'global'})
 
@@ -384,6 +386,12 @@ function hasTextSelected() {
 	return !(typeof isTextSelected === 'undefined' || isTextSelected === '' || isTextSelected === '\n')
 }
 
+const isSelected = computed(() => task.value.id !== undefined && (props.selection?.isSelected(task.value.id) ?? false))
+
+const selectionListeners = computed(() => task.value.id !== undefined
+	? props.selection?.rowListeners(task.value.id)
+	: undefined)
+
 function openTaskDetail(event: MouseEvent | KeyboardEvent) {
 	if (event.target instanceof HTMLElement) {
 		const isInteractiveElement = event.target.closest('a, button, label, input[type="checkbox"], .favorite, [role="button"]')
@@ -414,6 +422,17 @@ defineExpose({
 
 	&:hover {
 		background-color: var(--grey-100);
+	}
+
+	// Square corners and an edge painted over the border box, so adjacent selected rows join up.
+	&[data-selected="true"] {
+		border-radius: 0;
+		background: linear-gradient(var(--primary), var(--primary)) no-repeat border-box left / 3px 100%,
+			hsla(var(--primary-hsl), .15);
+
+		[dir="rtl"] & {
+			background-position: right;
+		}
 	}
 
 	&:has(*:focus-visible), &:focus {

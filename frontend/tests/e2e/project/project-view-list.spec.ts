@@ -5,7 +5,7 @@ import {TaskRelationFactory} from '../../factories/task_relation'
 import {UserFactory} from '../../factories/user'
 import {ProjectFactory} from '../../factories/project'
 import {ProjectViewFactory} from '../../factories/project_view'
-import {createProjects} from './prepareProjects'
+import {createDefaultViews, createProjects} from './prepareProjects'
 import {BucketFactory} from '../../factories/bucket'
 import {createTasksWithPriorities, createTasksWithSearch} from '../../support/filterTestHelpers'
 
@@ -85,6 +85,54 @@ test.describe('Project View List', () => {
 		await expect(page).toHaveURL(new RegExp(`/tasks/${tasks[0].id}`))
 	})
 
+	test('Should mark overdue tasks with an icon, not only by color', async ({authenticatedPage: page}) => {
+		await createProjects(1)
+		const [overdue] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			due_date: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+		})
+		const [future] = await TaskFactory.create(1, {
+			id: 2,
+			project_id: 1,
+			due_date: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+		}, false)
+		await page.goto('/projects/1/1')
+
+		const overdueRow = page.locator('.tasks .task').filter({hasText: overdue.title})
+		await expect(overdueRow.locator('.overdue-indicator svg')).toBeVisible()
+		await expect(overdueRow.locator('.overdue-indicator')).toContainText('Overdue')
+		await expect(page.locator('.tasks .task').filter({hasText: future.title}).locator('.overdue-indicator')).toHaveCount(0)
+	})
+
+	test('Should show the last change in the task glance tooltip', async ({authenticatedPage: page}) => {
+		await createProjects(1)
+		const day = 86_400_000
+		const created = new Date(Date.now() - 10 * day).toISOString()
+		const [changed] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			created,
+			updated: new Date(Date.now() - 2 * day).toISOString(),
+		})
+		const [unchanged] = await TaskFactory.create(1, {
+			id: 2,
+			project_id: 1,
+			created,
+			updated: created,
+		}, false)
+		await page.goto('/projects/1/1')
+
+		await page.locator('.tasks .task .task-link').filter({hasText: changed.title}).hover()
+		const changedTooltip = page.locator('.task-glance-tooltip').filter({hasText: changed.title})
+		await expect(changedTooltip.locator('.task-glance-updated')).toContainText('2 days ago')
+
+		await page.locator('.tasks .task .task-link').filter({hasText: unchanged.title}).hover()
+		const unchangedTooltip = page.locator('.task-glance-tooltip').filter({hasText: unchanged.title})
+		await expect(unchangedTooltip.locator('.task-glance-created')).toBeVisible()
+		await expect(unchangedTooltip.locator('.task-glance-updated')).toHaveCount(0)
+	})
+
 	test('Should not see any elements for a project which is shared read only', async ({authenticatedPage: page}) => {
 		await UserFactory.create(2)
 		await UserProjectFactory.create(1, {
@@ -95,10 +143,35 @@ test.describe('Project View List', () => {
 		const projects = await ProjectFactory.create(2, {
 			owner_id: '{increment}',
 		})
+		await createDefaultViews(projects[1].id)
+		await TaskFactory.create(1, {
+			project_id: projects[1].id,
+		})
 		await page.goto(`/projects/${projects[1].id}/`)
 
 		await expect(page.locator('.project-title-wrapper .icon')).not.toBeVisible()
 		await expect(page.locator('input.input[placeholder="Add a task…"]')).not.toBeVisible()
+
+		await page.locator('.tasks .single-task')
+			.first()
+			.click({modifiers: ['ControlOrMeta'], position: {x: 500, y: 10}})
+		await expect(page.getByRole('region', {name: 'Edit selected tasks'})).toHaveCount(0)
+	})
+
+	test('Should not allow bulk edit in an archived project', async ({authenticatedPage: page}) => {
+		await ProjectFactory.create(1, {
+			is_archived: true,
+		})
+		await createDefaultViews(1)
+		await TaskFactory.create(1, {
+			project_id: 1,
+		})
+		await page.goto('/projects/1/1')
+
+		const row = page.locator('.tasks .single-task')
+		await expect(row).toHaveCount(1)
+		await row.click({modifiers: ['ControlOrMeta'], position: {x: 500, y: 10}})
+		await expect(page.getByRole('region', {name: 'Edit selected tasks'})).toHaveCount(0)
 	})
 
 	test('Should only show the color of a project in the navigation and not in the list view', async ({authenticatedPage: page}) => {
@@ -271,6 +344,7 @@ test.describe('Project View List', () => {
 		await expect(page.locator('.tasks')).toContainText('Regular task 1')
 
 		await page.locator('.filter-container button').filter({hasText: 'Filters'}).click()
+		await page.getByRole('tab', {name: 'Advanced', exact: true}).click()
 		await page.locator('.filter-popup .filter-input .ProseMirror').fill('meeting')
 		await page.locator('.filter-popup button').filter({hasText: 'Show results'}).click()
 

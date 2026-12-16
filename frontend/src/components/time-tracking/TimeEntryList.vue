@@ -21,7 +21,7 @@
 							{{ $t('timeTracking.form.task') }}
 						</th>
 						<th>{{ $t('misc.user') }}</th>
-						<th>{{ $t('task.comment.comment') }}</th>
+						<th>{{ $t('timeTracking.commentLabel') }}</th>
 						<th class="nowrap">
 							{{ $t('timeTracking.list.time') }}
 						</th>
@@ -38,6 +38,13 @@
 						v-cy="'timeEntry'"
 					>
 						<td v-if="!hideLabelColumn">
+							<span
+								v-if="isPrivateEntry(row.entry)"
+								v-cy="'timeEntryNoProject'"
+								class="has-text-grey is-italic"
+							>
+								{{ $t('timeTracking.noProject') }}
+							</span>
 							<template
 								v-for="(project, i) in row.projectChain"
 								:key="project.id"
@@ -53,11 +60,18 @@
 						</td>
 						<td v-if="!hideLabelColumn">
 							<RouterLink
-								v-if="row.entry.task_id > 0"
+								v-if="row.entry.task_id > 0 && !row.entry.in_trash"
 								:to="{ name: 'task.detail', params: { id: row.entry.task_id } }"
 							>
 								{{ row.taskIdentifier }}{{ row.taskTitle ? ` - ${row.taskTitle}` : '' }}
 							</RouterLink>
+							<span
+								v-else-if="row.entry.in_trash"
+								v-cy="'timeEntryInTrash'"
+								class="tag"
+							>
+								{{ $t('trash.inTrash') }}
+							</span>
 						</td>
 						<td class="nowrap">
 							<User
@@ -76,7 +90,7 @@
 							{{ row.seconds === null ? '' : formatDuration(row.seconds) }}
 						</td>
 						<td class="nowrap has-text-right">
-							<template v-if="row.entry.user.id === currentUserId">
+							<template v-if="row.entry.user.id === currentUserId && !row.entry.in_trash">
 								<BaseButton
 									v-tooltip="$t('menu.edit')"
 									v-cy="'editTimeEntry'"
@@ -127,14 +141,12 @@ import User from '@/components/misc/User.vue'
 
 import {useProjects} from '@/composables/useProjects'
 import {useAuthStore} from '@/stores/auth'
-import {taskQuery} from '@/client/queries/tasks'
-import {useQueries} from '@tanstack/vue-query'
 import {getProjectTitle} from '@/helpers/getProjectTitle'
 import {formatTimeRange} from '@/helpers/time/formatTimeRange'
 import {parseDateOrNull} from '@/helpers/parseDateOrNull'
 import {useTimeFormat} from '@/composables/useTimeFormat'
+import {isPrivateEntry} from '@/client/queries/timeEntries'
 
-import type {TaskResponse} from '@/client/queries/tasks'
 import type {TimeEntryResponse as ITimeEntry} from '@/client/queries/timeEntries'
 
 const props = withDefaults(defineProps<{
@@ -168,18 +180,6 @@ const {store: timeFormat} = useTimeFormat()
 const authStore = useAuthStore()
 const currentUserId = computed(() => authStore.authUser ? authStore.info?.id : undefined)
 
-const taskIds = computed(() => props.hideLabelColumn
-	? []
-	: [...new Set(props.entries.map(entry => entry.task_id).filter(id => id > 0))])
-
-// Entries carry only a task id; the full task (title, identifier, parent project) is resolved lazily.
-const taskQueries = useQueries({
-	queries: computed(() => taskIds.value.map(id => taskQuery(id))),
-})
-const tasks = computed<Record<number, TaskResponse>>(() => Object.fromEntries(
-	taskQueries.value.flatMap(result => result.data ? [[result.data.id, result.data] as const] : []),
-))
-
 // null when the entry has no settled duration: still running, or unusable timestamps.
 function entrySeconds(entry: ITimeEntry): number | null {
 	const start = parseDateOrNull(entry.start_time)
@@ -191,7 +191,7 @@ function entrySeconds(entry: ITimeEntry): number | null {
 }
 
 const rows = computed(() => props.entries.map(entry => {
-	const task = entry.task_id > 0 ? tasks.value[entry.task_id] : undefined
+	const task = entry.task
 	const projectId = task?.project_id ?? (entry.project_id > 0 ? entry.project_id : 0)
 	const project = projectId > 0 ? projectList.projects[projectId] : undefined
 	const ancestors = project ? projectList.getAncestors(project) : []

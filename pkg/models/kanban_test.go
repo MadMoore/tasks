@@ -152,6 +152,85 @@ func TestBucket_ReadAll(t *testing.T) {
 		assert.NotNil(t, buckets[0].CreatedBy)
 		assert.Equal(t, int64(-2), buckets[0].CreatedByID)
 	})
+	t.Run("filter mode bucket search does not leak into other buckets", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		view := &ProjectView{
+			ID:                      4,
+			ProjectID:               1,
+			Title:                   "Kanban",
+			ViewKind:                ProjectViewKindKanban,
+			BucketConfigurationMode: BucketConfigurationModeFilter,
+			BucketConfiguration: []*ProjectViewBucketConfiguration{
+				{Title: "Basic", Filter: &TaskCollection{Search: "basic"}},
+				{Title: "Prioritized", Filter: &TaskCollection{Filter: "priority > 0"}},
+			},
+		}
+		require.NoError(t, view.Update(s, testuser))
+
+		// Buckets are iterated in map order, so repeat to hit the leaking order reliably.
+		for range 10 {
+			b := &TaskCollection{
+				ProjectViewID: 4,
+				ProjectID:     1,
+			}
+			result, _, _, err := b.ReadAll(s, testuser, "", -1, 0)
+			require.NoError(t, err)
+
+			buckets := result.([]*Bucket)
+			require.Len(t, buckets, 2)
+			taskIDs := func(b *Bucket) []int64 {
+				ids := make([]int64, 0, len(b.Tasks))
+				for _, task := range b.Tasks {
+					ids = append(ids, task.ID)
+				}
+				return ids
+			}
+			require.ElementsMatch(t, []int64{10, 11, 12}, taskIDs(buckets[0]))
+			require.ElementsMatch(t, []int64{3, 4}, taskIDs(buckets[1]))
+		}
+	})
+	t.Run("bucket list leaves count empty without expand", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		b := &Bucket{ProjectViewID: 4, ProjectID: 1}
+		result, _, _, err := b.ReadAll(s, &user.User{ID: 1}, "", 0, 0)
+		require.NoError(t, err)
+
+		for _, bucket := range result.([]*Bucket) {
+			assert.Equal(t, int64(0), bucket.Count, "bucket %d", bucket.ID)
+		}
+	})
+	t.Run("bucket list fills count with expand", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		testuser := &user.User{ID: 1}
+		tc := &TaskCollection{ProjectViewID: 4, ProjectID: 1}
+		withTasks, _, _, err := tc.ReadAll(s, testuser, "", -1, 0)
+		require.NoError(t, err)
+		expected := map[int64]int64{}
+		for _, b := range withTasks.([]*Bucket) {
+			expected[b.ID] = b.Count
+		}
+
+		b := &Bucket{ProjectViewID: 4, ProjectID: 1, Expand: BucketExpandableCount}
+		result, _, _, err := b.ReadAll(s, testuser, "", 0, 0)
+		require.NoError(t, err)
+
+		buckets := result.([]*Bucket)
+		require.Len(t, buckets, 3)
+		assert.Equal(t, int64(11), buckets[0].Count)
+		for _, bucket := range buckets {
+			assert.Equal(t, expected[bucket.ID], bucket.Count, "bucket %d", bucket.ID)
+		}
+	})
 }
 
 func TestBucket_Delete(t *testing.T) {

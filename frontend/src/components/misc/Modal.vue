@@ -11,7 +11,7 @@
 			:aria-labelledby="headerLabelId"
 			:aria-label="sheetLabel"
 			v-bind="attrs"
-			@cancel.prevent="$emit('close')"
+			@cancel.self.prevent="$emit('close')"
 		>
 			<div
 				class="modal-container"
@@ -59,21 +59,23 @@
 								<slot name="text" />
 							</div>
 							<div class="actions">
-								<XButton
-									variant="tertiary"
-									class="has-text-danger"
-									@click="$emit('close')"
-								>
-									{{ $t('misc.cancel') }}
-								</XButton>
-								<XButton
-									v-cy="'modalPrimary'"
-									variant="primary"
-									:shadow="false"
-									@click="$emit('submit')"
-								>
-									{{ $t('misc.doit') }}
-								</XButton>
+								<slot name="actions">
+									<XButton
+										variant="tertiary"
+										class="has-text-danger"
+										@click="$emit('close')"
+									>
+										{{ $t('misc.cancel') }}
+									</XButton>
+									<XButton
+										v-cy="'modalPrimary'"
+										variant="primary"
+										:shadow="false"
+										@click="$emit('submit')"
+									>
+										{{ $t('misc.doit') }}
+									</XButton>
+								</slot>
 							</div>
 						</slot>
 					</div>
@@ -505,6 +507,15 @@ $modal-width: 1024px;
 	justify-content: space-between;
 	padding: .5rem 1rem .75rem;
 	flex-shrink: 0;
+
+	:deep(.bottom-sheet__header-action) {
+		color: var(--primary);
+		font-family: $family-sans-serif;
+		font-weight: 700;
+		font-size: .85rem;
+		text-transform: uppercase;
+		letter-spacing: .04em;
+	}
 }
 
 .bottom-sheet__title {

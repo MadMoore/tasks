@@ -1,8 +1,8 @@
-import {describe, it, expect} from 'vitest'
+import {afterEach, describe, it, expect} from 'vitest'
 import {reactive} from 'vue'
 
 import {ApiError} from '@/client/problem'
-import {isReportableResourceUrl, redactSensitiveParams, shouldDropEvent, stripNavigationFragment} from './sentryFilters'
+import {isReportableResourceUrl, redactSensitiveParams, shouldDropEvent, stripNavigationFragment, stripSpanNavigationFragment} from './sentryFilters'
 
 // Object.assign instead of `new Error(msg, {cause})`: the vitest tsconfig
 // targets a lib without the two-argument Error constructor.
@@ -249,6 +249,54 @@ describe('shouldDropEvent with empty events', () => {
 })
 
 
+describe('shouldDropEvent on a machine-translated page', () => {
+	afterEach(() => {
+		document.body.innerHTML = ''
+	})
+
+	// What Chrome's and Edge's built-in translators leave behind.
+	function translatePage() {
+		document.body.innerHTML = '<span><font style="vertical-align: inherit;"><font style="vertical-align: inherit;">Hecho</font></font></span>'
+	}
+
+	it.each([
+		'Cannot read properties of null (reading \'nextSibling\')',
+		'Cannot read properties of null (reading \'insertBefore\')',
+		'can\'t access property "parentNode", e is null',
+		'null is not an object (evaluating \'e.nextSibling\')',
+	])('drops a vue patch error: %s', message => {
+		translatePage()
+		expect(shouldDropEvent(new TypeError(message))).toBe(true)
+	})
+
+	it('drops insertBefore when a translator replaced the reference node', () => {
+		translatePage()
+		const message = "Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node."
+		expect(shouldDropEvent(browserDomException(message, 'NotFoundError', 8))).toBe(true)
+	})
+
+	it('keeps other DOM exceptions on a translated page', () => {
+		translatePage()
+		expect(shouldDropEvent(browserDomException("Failed to execute 'insertBefore' on 'Node'", 'HierarchyRequestError', 3))).toBe(false)
+		expect(shouldDropEvent(browserDomException('File not found', 'NotFoundError', 8))).toBe(false)
+	})
+
+	it('keeps the same error on an untranslated page', () => {
+		document.body.innerHTML = '<span>Done</span>'
+		expect(shouldDropEvent(new TypeError('Cannot read properties of null (reading \'nextSibling\')'))).toBe(false)
+	})
+
+	it('keeps it when the only font element is user content', () => {
+		document.body.innerHTML = '<div data-user-content><p><font color="red">pasted</font></p></div>'
+		expect(shouldDropEvent(new TypeError('Cannot read properties of null (reading \'nextSibling\')'))).toBe(false)
+	})
+
+	it('keeps an unrelated error on a translated page', () => {
+		translatePage()
+		expect(shouldDropEvent(new TypeError('Cannot read properties of undefined (reading \'id\')'))).toBe(false)
+	})
+})
+
 describe('stripNavigationFragment', () => {
 	it.each(['browser.request', 'browser.domContentLoadedEvent', 'navigation.navigate', 'navigation.reload', 'navigation.back_forward'])('removes the original fragment from %s while preserving timing data', op => {
 		const span = {op, description: 'https://example.com/register?lang=en#invite-link=secret', startTimestamp: 1, endTimestamp: 2}
@@ -258,6 +306,22 @@ describe('stripNavigationFragment', () => {
 
 	it.each([null, undefined, {op: 'navigation.navigate'}, {op: 'resource.script', description: 'https://example.com/app.js#hash'}])('preserves other recording data: %j', span => {
 		expect(stripNavigationFragment(span)).toBe(span)
+	})
+})
+
+describe('stripSpanNavigationFragment', () => {
+	it.each(['browser.request', 'browser.response', 'browser.dom_content_loaded_event'])('removes the original fragment from url.full of %s', op => {
+		const span = {name: 'Request', attributes: {'sentry.op': op, 'url.full': 'https://example.com/register?lang=en#invite-link=secret'}}
+		expect(stripSpanNavigationFragment(span)).toEqual({name: 'Request', attributes: {'sentry.op': op, 'url.full': 'https://example.com/register?lang=en'}})
+		expect(span.attributes['url.full']).toContain('#invite-link=secret')
+	})
+
+	it.each([
+		{attributes: {'sentry.op': 'resource.img', 'url.full': 'https://example.com/sprite.svg#icon'}},
+		{attributes: {'sentry.op': 'browser.request'}},
+		{name: 'Pageload'},
+	])('preserves other spans: %j', span => {
+		expect(stripSpanNavigationFragment(span)).toBe(span)
 	})
 })
 
