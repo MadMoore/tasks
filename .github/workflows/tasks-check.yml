@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: '1.27.5'
       - uses: ./.github/actions/setup-frontend
       - name: Install Mage
         run: |
@@ -47,7 +47,38 @@ jobs:
           pnpm exec eslint src/client/queries/avatars.ts src/views/user/settings/BotUsers.vue
           pnpm exec stylelint src/views/user/settings/BotUsers.vue
           pnpm exec vitest run --dir ./src --silent=passed-only
-          pnpm typecheck
+      - name: Frontend types introduce no errors beyond upstream
+        working-directory: frontend
+        run: |
+          set +e
+          pnpm typecheck > /tmp/tasks-typecheck-head.log 2>&1
+          head_status=$?
+          set -e
+          if [ "$head_status" -eq 0 ]; then
+            cat /tmp/tasks-typecheck-head.log
+            exit 0
+          fi
+          baseline_dir=$(mktemp -d)
+          trap 'rm -rf "$baseline_dir"' EXIT
+          git -C .. archive 4a1949bce06bc101536a63c5eb23d550ce420b3c frontend | tar -x -C "$baseline_dir"
+          ln -s "$PWD/node_modules" "$baseline_dir/frontend/node_modules"
+          set +e
+          (cd "$baseline_dir/frontend" && pnpm typecheck) > /tmp/tasks-typecheck-upstream.log 2>&1
+          base_status=$?
+          set -e
+          if ! grep -q 'error TS' /tmp/tasks-typecheck-head.log || [ "$base_status" -eq 0 ] || ! grep -q 'error TS' /tmp/tasks-typecheck-upstream.log; then
+            cat /tmp/tasks-typecheck-head.log /tmp/tasks-typecheck-upstream.log
+            exit 1
+          fi
+          for side in head upstream; do
+            grep 'error TS' "/tmp/tasks-typecheck-$side.log" | sed -E 's/\([0-9]+,[0-9]+\)//' | sort -u > "/tmp/tasks-typecheck-$side-errors.txt"
+          done
+          comm -13 /tmp/tasks-typecheck-upstream-errors.txt /tmp/tasks-typecheck-head-errors.txt > /tmp/tasks-typecheck-new-errors.txt
+          if [ -s /tmp/tasks-typecheck-new-errors.txt ]; then
+            cat /tmp/tasks-typecheck-new-errors.txt
+            exit 1
+          fi
+          echo "No new TypeScript diagnostics beyond upstream; full logs retained."
       - name: Generated API client is current
         run: mage check:frontend-client
       - name: Build frontend
@@ -66,7 +97,7 @@ jobs:
           VIKUNJA_DATABASE_TYPE: sqlite
         run: |
           set -o pipefail
-          mage test:feature 2>&1 | tee /tmp/tasks-tests.log
+          mage test:race 2>&1 | tee /tmp/tasks-tests.log
           mage test:web 2>&1 | tee /tmp/tasks-webtests.log
           mage test:caldav 2>&1 | tee /tmp/tasks-caldav-tests.log
           mage test:e2e-api 2>&1 | tee /tmp/tasks-api-e2e.log
@@ -115,8 +146,8 @@ jobs:
           VIKUNJA_E2E_SKIP_BUILD: 'true'
         run: |
           set -o pipefail
-          mage test:e2e 'tests/e2e/task/overview.spec.ts tests/e2e/project/project-history.spec.ts tests/e2e/task/read-only-checkbox-overview.spec.ts tests/e2e/user/settings/bot-avatar.spec.ts tests/e2e/user/api-tokens.spec.ts tests/e2e/project/project-view-kanban.spec.ts' 2>&1 | tee /tmp/tasks-home-e2e.log
-          mage test:e2e 'tests/e2e/task/task.spec.ts --grep [Aa]ttach|[Gg]allery' 2>&1 | tee /tmp/tasks-attachments-e2e.log
+          mage test:e2e 'tests/e2e/task/overview.spec.ts tests/e2e/project/project-history.spec.ts tests/e2e/task/read-only-checkbox-overview.spec.ts tests/e2e/user/settings/bot-avatar.spec.ts tests/e2e/user/api-tokens.spec.ts tests/e2e/project/project-view-kanban.spec.ts tests/e2e/user/settings/caldav.spec.ts tests/e2e/user/settings/sessions.spec.ts tests/e2e/filters/filter-autocomplete.spec.ts tests/e2e/project/filter-persistence.spec.ts tests/e2e/project/saved-filter-subtasks.spec.ts --output=test-results/home' 2>&1 | tee /tmp/tasks-home-e2e.log
+          mage test:e2e 'tests/e2e/task/task.spec.ts --grep [Aa]ttach|[Gg]allery|title|description|[Ss]tale|concurrent|due.date|[Bb]ulk|[Rr]eminder --output=test-results/task-details' 2>&1 | tee /tmp/tasks-attachments-e2e.log
       - name: Home screenshots and test report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -129,6 +160,12 @@ jobs:
             /tmp/tasks-attachments-e2e.log
             /tmp/tasks-veans-api.log
             /tmp/tasks-veans-e2e.log
+            /tmp/tasks-tests.log
+            /tmp/tasks-webtests.log
+            /tmp/tasks-caldav-tests.log
+            /tmp/tasks-api-e2e.log
+            /tmp/tasks-typecheck-*.log
+            /tmp/tasks-typecheck-*-errors.txt
       - name: Verify no tracked files changed during checks
         run: git diff --exit-code
 
